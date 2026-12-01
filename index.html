@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Barista virtual · Modelo de lenguaje de la cafetería</title>
+<style>
+  :root {
+    --azul: #3F5BD9; --morado: #7A5CFF; --cian: #38C7DA;
+    --tinta: #1d2433; --gris: #5A6275; --borde: #D5D9E5; --fondo: #F6F7FB;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    color: var(--tinta); background: var(--fondo); line-height: 1.5;
+  }
+  main { max-width: 720px; margin: 0 auto; padding: 40px 20px 60px; }
+  h1 { font-size: 1.9rem; margin: 0 0 4px; color: var(--azul); }
+  .sub { color: var(--gris); margin: 0 0 28px; }
+  .tarjeta {
+    background: #fff; border: 1px solid var(--borde); border-radius: 14px; padding: 22px;
+    box-shadow: 0 1px 2px rgba(29, 36, 51, .04);
+  }
+  label { font-weight: 600; font-size: .95rem; display: block; margin-bottom: 6px; }
+  .fila { display: flex; gap: 10px; }
+  input[type=text] {
+    flex: 1; font: inherit; padding: 11px 14px; border: 1px solid var(--borde); border-radius: 10px;
+  }
+  input[type=text]:focus { outline: 2px solid var(--azul); outline-offset: 1px; border-color: transparent; }
+  button {
+    font: inherit; font-weight: 600; border: 0; border-radius: 10px; padding: 11px 18px;
+    background: var(--azul); color: #fff; cursor: pointer;
+  }
+  button:disabled { background: #AEB7D9; cursor: not-allowed; }
+  .ejemplos { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 4px; }
+  .ejemplos button {
+    background: #EEF1FD; color: var(--azul); font-weight: 500; padding: 6px 12px; font-size: .88rem;
+  }
+  .temp { margin-top: 18px; }
+  .temp .valor { color: var(--gris); font-weight: 400; }
+  input[type=range] { width: 100%; accent-color: var(--morado); }
+  .ayuda { font-size: .85rem; color: var(--gris); margin: 2px 0 0; }
+  .respuesta {
+    margin-top: 20px; padding: 16px 18px; border-radius: 12px; background: #F3F1FF;
+    border-left: 4px solid var(--morado); min-height: 56px; white-space: pre-wrap;
+  }
+  .respuesta .etiqueta { font-size: .8rem; color: var(--morado); font-weight: 700; display: block; margin-bottom: 2px; }
+  .estado { font-size: .9rem; color: var(--gris); margin: 0 0 14px; display: flex; align-items: center; gap: 8px; }
+  .punto { width: 9px; height: 9px; border-radius: 50%; background: #E0A800; flex: none; }
+  .listo .punto { background: #2BA672; }
+  .error { color: #C0392B; }
+  .error .punto { background: #C0392B; }
+  footer { margin-top: 28px; font-size: .85rem; color: var(--gris); }
+  footer p { margin: 6px 0; }
+  @media (max-width: 520px) { .fila { flex-direction: column; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Barista virtual</h1>
+  <p class="sub">Pregúntale a nuestro modelo de lenguaje por precios, horarios y servicios de la cafetería.</p>
+
+  <div class="tarjeta">
+    <p class="estado" id="estado"><span class="punto"></span><span id="estado-texto">Cargando el modelo en tu navegador…</span></p>
+
+    <form id="form">
+      <label for="pregunta">Pregunta del cliente</label>
+      <div class="fila">
+        <input type="text" id="pregunta" placeholder="¿Cuánto cuesta un capuchino?" autocomplete="off" maxlength="120">
+        <button type="submit" id="enviar" disabled>Preguntar</button>
+      </div>
+    </form>
+
+    <div class="ejemplos" id="ejemplos"></div>
+
+    <div class="temp">
+      <label for="temperatura">Temperatura: <span class="valor" id="temp-valor">0.0</span></label>
+      <input type="range" id="temperatura" min="0" max="1.5" step="0.1" value="0">
+      <p class="ayuda">Con 0 siempre elige el token más probable, que es como se evaluó el modelo. Con valores más altos las respuestas varían.</p>
+    </div>
+
+    <div class="respuesta" id="respuesta"><span class="etiqueta">Respuesta del barista</span><span id="respuesta-texto">—</span></div>
+  </div>
+
+  <footer>
+    <p>Modelo tipo GPT-2 (2 capas, 2 cabezas, vectores de 64) entrenado desde cero por el equipo con un corpus propio de la cafetería. Solo conoce el menú, los horarios y los servicios de esta cafetería ficticia.</p>
+    <p>El modelo corre completo en tu navegador: no se envía tu pregunta a ningún servidor.</p>
+  </footer>
+</main>
+
+<script type="module">
+  import { pipeline, env } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1";
+
+  // Los archivos del modelo están en la carpeta ./modelo de este mismo sitio
+  env.allowRemoteModels = false;
+  env.allowLocalModels = true;
+  env.localModelPath = "./";
+
+  const PLANTILLA = (q) => `Pregunta: ${q}\nRespuesta:`;
+  const MAX_TOKENS_PREGUNTA = 24;   // el modelo ve 64 posiciones; 40 quedan para la respuesta
+  const EJEMPLOS = [
+    "¿Cuánto cuesta un capuchino?",
+    "¿A cuánto está el frappé?",
+    "¿Abren los domingos?",
+    "¿Tienen pizza?",
+    "¿Aceptan tarjeta?",
+  ];
+
+  const $ = (id) => document.getElementById(id);
+  const estado = (texto, clase) => {
+    $("estado-texto").textContent = texto;
+    $("estado").className = "estado " + (clase || "");
+  };
+
+  $("temperatura").addEventListener("input", (e) => {
+    $("temp-valor").textContent = Number(e.target.value).toFixed(1);
+  });
+
+  for (const q of EJEMPLOS) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = q;
+    b.addEventListener("click", () => { $("pregunta").value = q; $("form").requestSubmit(); });
+    $("ejemplos").appendChild(b);
+  }
+
+  let generador = null;
+  try {
+    generador = await pipeline("text-generation", "modelo", { dtype: "fp32" });
+    estado("Modelo listo", "listo");
+    $("enviar").disabled = false;
+  } catch (err) {
+    console.error(err);
+    estado("No se pudo cargar el modelo. Recarga la página o prueba con otro navegador.", "error");
+  }
+
+  $("form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!generador) return;
+    const pregunta = $("pregunta").value.trim();
+    if (!pregunta) { $("respuesta-texto").textContent = "Escribe una pregunta."; return; }
+
+    const prompt = PLANTILLA(pregunta);
+    if (generador.tokenizer.encode(prompt).length > MAX_TOKENS_PREGUNTA) {
+      $("respuesta-texto").textContent = "La pregunta es demasiado larga para este modelo.";
+      return;
+    }
+
+    const temperatura = Number($("temperatura").value);
+    $("enviar").disabled = true;
+    $("respuesta-texto").textContent = "Pensando…";
+    try {
+      const salida = await generador(prompt, {
+        max_new_tokens: 40,
+        do_sample: temperatura > 0,
+        temperature: temperatura > 0 ? temperatura : 1.0,
+        return_full_text: false,
+      });
+      const texto = salida[0].generated_text.split("\n")[0].trim();
+      $("respuesta-texto").textContent = texto || "(sin respuesta)";
+    } catch (err) {
+      console.error(err);
+      $("respuesta-texto").textContent = "Ocurrió un error al generar la respuesta.";
+    } finally {
+      $("enviar").disabled = false;
+    }
+  });
+</script>
+</body>
+</html>
